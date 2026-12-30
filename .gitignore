@@ -1,0 +1,7 @@
+.brainstorm/
+dist/
+*.exe
+*.o
+*.obj
+*.pdb
+*.ilk

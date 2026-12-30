@@ -1,0 +1,46 @@
+boundary allow { Cli }
+use core.algo.{dag_subgraph, dag_affected, dag_critical_path}
+use core.graph.{dag_new, dag_add_node_full, dag_add_edge, dag_node_count, dag_edge_count}
+use core.render.dag_to_ascii
+
+pub fn main() -> int {
+  let mut g = dag_new()
+  g = dag_add_node_full(g, "a", "Node A", "task", 3, Map.new())
+  g = dag_add_node_full(g, "b", "Node B", "task", 4, Map.new())
+  g = dag_add_node_full(g, "c", "Node C", "task", 10, Map.new())
+  g = dag_add_node_full(g, "d", "Node D", "task", 6, Map.new())
+  g = dag_add_node_full(g, "e", "Node E", "task", 2, Map.new())
+
+  g = match dag_add_edge(g, "a", "b") { Result.Ok(x) => x, Result.Err(e) => { Cli.print(e); return 1 } }
+  g = match dag_add_edge(g, "a", "c") { Result.Ok(x) => x, Result.Err(e) => { Cli.print(e); return 1 } }
+  g = match dag_add_edge(g, "b", "d") { Result.Ok(x) => x, Result.Err(e) => { Cli.print(e); return 1 } }
+  g = match dag_add_edge(g, "c", "d") { Result.Ok(x) => x, Result.Err(e) => { Cli.print(e); return 1 } }
+  g = match dag_add_edge(g, "d", "e") { Result.Ok(x) => x, Result.Err(e) => { Cli.print(e); return 1 } }
+
+  let nc = dag_node_count(g)
+  let ec = dag_edge_count(g)
+  let ver = Env.version()
+  Cli.print("=== brainstorm-dag v{ver} ({nc} nodes, {ec} edges) ===")
+  Cli.print(dag_to_ascii(g))
+
+  match dag_critical_path(g) {
+    Result.Ok(cp) => {
+      let path_str = cp.path.join(" -> ")
+      let tw = cp.total_weight
+      Cli.print("Critical path (weight={tw}): {path_str}")
+    },
+    Result.Err(e) => {
+      Cli.print("Error: {e}")
+      return 1
+    },
+  }
+
+  let blast = dag_affected(g, ["b"]).join(" -> ")
+  Cli.print("Affected if 'b' changes: {blast}")
+
+  let sub = dag_subgraph(g, ["b"])
+  let sub_nc = dag_node_count(sub)
+  Cli.print("Subgraph for ['b']: {sub_nc} nodes")
+  0
+}
+

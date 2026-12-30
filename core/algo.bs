@@ -1,0 +1,529 @@
+use core.graph.{dag_new, dag_add_node_full, dag_add_node, dag_add_edge_labeled, dag_add_edge, dag_has_node, dag_get_node, dag_node_count, dag_edge_count, dag_deps, dag_rdeps}
+pub type CriticalPath {
+  total_weight: int
+  path: List<str>
+}
+
+fn reverse_strs(xs: List<str>) -> List<str> {
+  let mut out: List<str> = []
+  let mut i = xs.len() - 1
+  while i >= 0 {
+    out = out.push(xs[i])
+    i -= 1
+  }
+  out
+}
+
+pub fn dag_find_cycle(g: Dag) -> Option<List<str>> {
+  let n = g.node_order.len()
+  if n == 0 {
+    return Option.None
+  }
+  // Iterative 3-color DFS using flat IntBufs: O(V + E), zero recursion/copy overhead
+  // color: 0 = unvisited, 1 = on active stack, 2 = finished
+  let color = IntBuf.alloc(n)
+  let next_child = IntBuf.alloc(n)
+  let stack_node = IntBuf.alloc(n + 1)
+  let stack_pos = IntBuf.alloc(n)
+
+  let mut start = 0
+  while start < n {
+    if color.get(start) == 0 {
+      color.set(start, 1)
+      next_child.set(start, 0)
+      stack_node.set(0, start)
+      stack_pos.set(start, 0)
+      let mut top = 1
+
+      while top > 0 {
+        let u = stack_node.get(top - 1)
+        let uid = g.node_order[u]
+        let outs = dag_rdeps(g, uid)
+        let ci = next_child.get(u)
+        if ci < outs.len() {
+          next_child.set(u, ci + 1)
+          let vid = outs[ci]
+          let v = g.node_idx.get(vid) ?? -1
+          if v >= 0 {
+            let vc = color.get(v)
+            if vc == 1 {
+              let mut cyc: List<str> = []
+              let mut k = stack_pos.get(v)
+              while k < top {
+                cyc = cyc.push(g.node_order[stack_node.get(k)])
+                k += 1
+              }
+              cyc = cyc.push(vid)
+              return Option.Some(cyc)
+            }
+            if vc == 0 {
+              color.set(v, 1)
+              next_child.set(v, 0)
+              stack_node.set(top, v)
+              stack_pos.set(v, top)
+              top += 1
+            }
+          }
+        } else {
+          color.set(u, 2)
+          top -= 1
+        }
+      }
+    }
+    start += 1
+  }
+  Option.None
+}
+
+pub fn dag_is_acyclic(g: Dag) -> bool {
+  match dag_find_cycle(g) {
+    Option.None => true,
+    Option.Some(_) => false,
+  }
+}
+
+pub fn dag_waves(g: Dag) -> Result<List<List<str>>, str> {
+  let n = g.node_order.len()
+  if n == 0 {
+    return Result.Ok([])
+  }
+  // Frontier-queue Kahn's algorithm with flat IntBuf: strict O(V + E)
+  let indeg = IntBuf.alloc(n)
+  let mut cur_wave: List<int> = []
+  let mut i = 0
+  while i < n {
+    let id = g.node_order[i]
+    let d = dag_deps(g, id).len()
+    indeg.set(i, d)
+    if d == 0 {
+      cur_wave = cur_wave.push(i)
+    }
+    i += 1
+  }
+
+  let mut waves: List<List<str>> = []
+  let mut placed = 0
+
+  while cur_wave.len() > 0 {
+    let mut wave_ids: List<str> = []
+    let mut next_wave: List<int> = []
+    let mut k = 0
+    while k < cur_wave.len() {
+      let u = cur_wave[k]
+      let uid = g.node_order[u]
+      wave_ids = wave_ids.push(uid)
+      placed += 1
+      let outs = dag_rdeps(g, uid)
+      let mut m = 0
+      while m < outs.len() {
+        let v = g.node_idx.get(outs[m]) ?? -1
+        if v >= 0 {
+          let nd = indeg.get(v) - 1
+          indeg.set(v, nd)
+          if nd == 0 {
+            next_wave = next_wave.push(v)
+          }
+        }
+        m += 1
+      }
+      k += 1
+    }
+    waves = waves.push(wave_ids)
+    cur_wave = next_wave
+  }
+
+  if placed < n {
+    let msg = match dag_find_cycle(g) {
+      Option.Some(cyc) => {
+        let chain = cyc.join(" -> ")
+        "cycle detected: {chain}"
+      },
+      Option.None => "cycle detected in graph",
+    }
+    return Result.Err(msg)
+  }
+
+  Result.Ok(waves)
+}
+
+pub fn dag_topo_sort(g: Dag) -> Result<List<str>, str> {
+  let waves = dag_waves(g)?
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < waves.len() {
+    let w = waves[i]
+    let mut j = 0
+    while j < w.len() {
+      out = out.push(w[j])
+      j += 1
+    }
+    i += 1
+  }
+  Result.Ok(out)
+}
+
+pub fn dag_ancestors(g: Dag, id: str) -> List<str> {
+  let n = g.node_order.len()
+  if n == 0 || !dag_has_node(g, id) {
+    return []
+  }
+  let seen = BitSet.alloc(n)
+  let queue = IntBuf.alloc(n)
+  let mut head = 0
+  let mut tail = 0
+  let init_ps = dag_deps(g, id)
+  let mut p0 = 0
+  while p0 < init_ps.len() {
+    let idx = g.node_idx.get(init_ps[p0]) ?? -1
+    if idx >= 0 && !seen.test(idx) {
+      seen.set(idx)
+      queue.set(tail, idx)
+      tail += 1
+    }
+    p0 += 1
+  }
+  while head < tail {
+    let u = queue.get(head)
+    head += 1
+    let ps = dag_deps(g, g.node_order[u])
+    let mut k = 0
+    while k < ps.len() {
+      let pidx = g.node_idx.get(ps[k]) ?? -1
+      if pidx >= 0 && !seen.test(pidx) {
+        seen.set(pidx)
+        queue.set(tail, pidx)
+        tail += 1
+      }
+      k += 1
+    }
+  }
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < n {
+    if seen.test(i) {
+      out = out.push(g.node_order[i])
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn dag_descendants(g: Dag, id: str) -> List<str> {
+  let n = g.node_order.len()
+  if n == 0 || !dag_has_node(g, id) {
+    return []
+  }
+  let seen = BitSet.alloc(n)
+  let queue = IntBuf.alloc(n)
+  let mut head = 0
+  let mut tail = 0
+  let init_cs = dag_rdeps(g, id)
+  let mut c0 = 0
+  while c0 < init_cs.len() {
+    let idx = g.node_idx.get(init_cs[c0]) ?? -1
+    if idx >= 0 && !seen.test(idx) {
+      seen.set(idx)
+      queue.set(tail, idx)
+      tail += 1
+    }
+    c0 += 1
+  }
+  while head < tail {
+    let u = queue.get(head)
+    head += 1
+    let cs = dag_rdeps(g, g.node_order[u])
+    let mut k = 0
+    while k < cs.len() {
+      let cidx = g.node_idx.get(cs[k]) ?? -1
+      if cidx >= 0 && !seen.test(cidx) {
+        seen.set(cidx)
+        queue.set(tail, cidx)
+        tail += 1
+      }
+      k += 1
+    }
+  }
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < n {
+    if seen.test(i) {
+      out = out.push(g.node_order[i])
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn dag_subgraph(g: Dag, target_ids: List<str>) -> Dag {
+  let n = g.node_order.len()
+  if n == 0 || target_ids.len() == 0 {
+    return dag_new()
+  }
+  // Single multi-source reverse BFS with BitSet: strict O(V + E)
+  let keep = BitSet.alloc(n)
+  let queue = IntBuf.alloc(n)
+  let mut head = 0
+  let mut tail = 0
+  let mut i = 0
+  while i < target_ids.len() {
+    let idx = g.node_idx.get(target_ids[i]) ?? -1
+    if idx >= 0 && !keep.test(idx) {
+      keep.set(idx)
+      queue.set(tail, idx)
+      tail += 1
+    }
+    i += 1
+  }
+  while head < tail {
+    let u = queue.get(head)
+    head += 1
+    let ps = dag_deps(g, g.node_order[u])
+    let mut k = 0
+    while k < ps.len() {
+      let pidx = g.node_idx.get(ps[k]) ?? -1
+      if pidx >= 0 && !keep.test(pidx) {
+        keep.set(pidx)
+        queue.set(tail, pidx)
+        tail += 1
+      }
+      k += 1
+    }
+  }
+  let mut sub = dag_new()
+  let mut k = 0
+  while k < n {
+    if keep.test(k) {
+      let nid = g.node_order[k]
+      match dag_get_node(g, nid) {
+        Option.Some(nd) => {
+          sub = dag_add_node_full(sub, nd.id, nd.label, nd.kind, nd.weight, nd.meta)
+        },
+        Option.None => {},
+      }
+    }
+    k += 1
+  }
+  let mut m = 0
+  while m < g.edges.len() {
+    let e = g.edges[m]
+    let fi = g.node_idx.get(e.from) ?? -1
+    let ti = g.node_idx.get(e.to) ?? -1
+    if fi >= 0 && ti >= 0 && keep.test(fi) && keep.test(ti) {
+      sub = match dag_add_edge_labeled(sub, e.from, e.to, e.label) {
+        Result.Ok(x) => x,
+        Result.Err(_) => sub,
+      }
+    }
+    m += 1
+  }
+  sub
+}
+
+pub fn dag_affected(g: Dag, changed_ids: List<str>) -> List<str> {
+  let n = g.node_order.len()
+  if n == 0 || changed_ids.len() == 0 {
+    return []
+  }
+  // Single multi-source forward BFS with BitSet: strict O(V + E)
+  let dirty = BitSet.alloc(n)
+  let queue = IntBuf.alloc(n)
+  let mut head = 0
+  let mut tail = 0
+  let mut i = 0
+  while i < changed_ids.len() {
+    let idx = g.node_idx.get(changed_ids[i]) ?? -1
+    if idx >= 0 && !dirty.test(idx) {
+      dirty.set(idx)
+      queue.set(tail, idx)
+      tail += 1
+    }
+    i += 1
+  }
+  while head < tail {
+    let u = queue.get(head)
+    head += 1
+    let cs = dag_rdeps(g, g.node_order[u])
+    let mut k = 0
+    while k < cs.len() {
+      let cidx = g.node_idx.get(cs[k]) ?? -1
+      if cidx >= 0 && !dirty.test(cidx) {
+        dirty.set(cidx)
+        queue.set(tail, cidx)
+        tail += 1
+      }
+      k += 1
+    }
+  }
+  let order = match dag_topo_sort(g) {
+    Result.Ok(xs) => xs,
+    Result.Err(_) => g.node_order,
+  }
+  let mut out: List<str> = []
+  let mut k = 0
+  while k < order.len() {
+    let nid = order[k]
+    let idx = g.node_idx.get(nid) ?? -1
+    if idx >= 0 && dirty.test(idx) {
+      out = out.push(nid)
+    }
+    k += 1
+  }
+  out
+}
+
+pub fn dag_critical_path(g: Dag) -> Result<CriticalPath, str> {
+  let order = dag_topo_sort(g)?
+  let n = order.len()
+  if n == 0 {
+    return Result.Ok(CriticalPath { total_weight: 0, path: [] })
+  }
+  // Flat IntBuf DP: O(V + E) with zero per-node Map allocations
+  let dist = IntBuf.alloc(n)
+  let prev = IntBuf.alloc(n)
+  let mut z = 0
+  while z < n {
+    prev.set(z, -1)
+    z += 1
+  }
+
+  let mut best_idx = 0
+  let mut best_w = -1
+  let mut i = 0
+  while i < n {
+    let id = order[i]
+    let u = g.node_idx.get(id) ?? 0
+    let w = match dag_get_node(g, id) {
+      Option.Some(nd) => nd.weight,
+      Option.None => 0,
+    }
+    let ps = dag_deps(g, id)
+    let mut best_p = -1
+    let mut best_pd = 0
+    let mut j = 0
+    while j < ps.len() {
+      let p = g.node_idx.get(ps[j]) ?? -1
+      if p >= 0 {
+        let pd = dist.get(p)
+        if best_p < 0 || pd > best_pd {
+          best_pd = pd
+          best_p = p
+        }
+      }
+      j += 1
+    }
+    let cur_d = best_pd + w
+    dist.set(u, cur_d)
+    prev.set(u, best_p)
+    if cur_d > best_w {
+      best_w = cur_d
+      best_idx = u
+    }
+    i += 1
+  }
+
+  let mut rev_path: List<str> = []
+  let mut cur = best_idx
+  while cur >= 0 {
+    rev_path = rev_path.push(g.node_order[cur])
+    cur = prev.get(cur)
+  }
+  Result.Ok(CriticalPath { total_weight: best_w, path: reverse_strs(rev_path) })
+}
+
+pub fn make_weighted_diamond() -> Dag {
+  let g0 = dag_add_node_full(dag_new(), "ingest", "Ingest", "io", 2, Map.new())
+  let g1 = dag_add_node_full(g0, "scrub", "Scrub PII", "sec", 5, Map.new())
+  let g2 = dag_add_node_full(g1, "embed", "Embed", "ml", 12, Map.new())
+  let g3 = dag_add_node_full(g2, "deploy", "Deploy", "ops", 3, Map.new())
+  let g4 = match dag_add_edge(g3, "ingest", "scrub") { Result.Ok(x) => x, Result.Err(_) => g3 }
+  let g5 = match dag_add_edge(g4, "ingest", "embed") { Result.Ok(x) => x, Result.Err(_) => g4 }
+  let g6 = match dag_add_edge(g5, "scrub", "deploy") { Result.Ok(x) => x, Result.Err(_) => g5 }
+  match dag_add_edge(g6, "embed", "deploy") { Result.Ok(x) => x, Result.Err(_) => g6 }
+}
+
+pub fn make_cyclic_graph() -> Dag {
+  let g0 = dag_add_node(dag_add_node(dag_add_node(dag_new(), "a", "A"), "b", "B"), "c", "C")
+  let g1 = match dag_add_edge(g0, "a", "b") { Result.Ok(x) => x, Result.Err(_) => g0 }
+  let g2 = match dag_add_edge(g1, "b", "c") { Result.Ok(x) => x, Result.Err(_) => g1 }
+  match dag_add_edge(g2, "c", "a") { Result.Ok(x) => x, Result.Err(_) => g2 }
+}
+
+pub fn make_deep_diamond(layers: int) -> Dag {
+  let mut g = dag_add_node(dag_new(), "s0", "S0")
+  let mut i = 0
+  while i < layers {
+    let nxt = i + 1
+    let a = "a{i}"
+    let b = "b{i}"
+    let s_cur = "s{i}"
+    let s_nxt = "s{nxt}"
+    g = dag_add_node(dag_add_node(dag_add_node(g, a, a), b, b), s_nxt, s_nxt)
+    g = match dag_add_edge(g, s_cur, a) { Result.Ok(x) => x, Result.Err(_) => g }
+    g = match dag_add_edge(g, s_cur, b) { Result.Ok(x) => x, Result.Err(_) => g }
+    g = match dag_add_edge(g, a, s_nxt) { Result.Ok(x) => x, Result.Err(_) => g }
+    g = match dag_add_edge(g, b, s_nxt) { Result.Ok(x) => x, Result.Err(_) => g }
+    i += 1
+  }
+  g
+}
+
+example dag_find_cycle {
+  given make_weighted_diamond() -> Option.None
+  given make_cyclic_graph() -> Option.Some(["a", "b", "c", "a"])
+}
+
+example dag_is_acyclic {
+  given make_weighted_diamond() -> true
+  given make_cyclic_graph() -> false
+}
+
+example dag_waves {
+  given make_weighted_diamond() -> Result.Ok([["ingest"], ["scrub", "embed"], ["deploy"]])
+  given make_cyclic_graph() -> Result.Err("cycle detected: a -> b -> c -> a")
+}
+
+example dag_topo_sort {
+  given make_weighted_diamond() -> Result.Ok(["ingest", "scrub", "embed", "deploy"])
+  given make_cyclic_graph() -> Result.Err("cycle detected: a -> b -> c -> a")
+}
+
+example dag_ancestors {
+  given make_weighted_diamond(), "deploy" -> ["ingest", "scrub", "embed"]
+  given make_weighted_diamond(), "ingest" -> []
+}
+
+example dag_descendants {
+  given make_weighted_diamond(), "ingest" -> ["scrub", "embed", "deploy"]
+  given make_weighted_diamond(), "deploy" -> []
+}
+
+verify dag_subgraph {
+  let sub = dag_subgraph(make_weighted_diamond(), ["scrub"])
+  assert(dag_node_count(sub) == 2)
+  assert(dag_edge_count(sub) == 1)
+  assert(dag_has_node(sub, "ingest"))
+  assert(dag_has_node(sub, "scrub"))
+  assert(!dag_has_node(sub, "embed"))
+  assert(!dag_has_node(sub, "deploy"))
+}
+
+verify dag_deep_diamond_linear_time {
+  let g = make_deep_diamond(40)
+  assert(dag_node_count(g) == 121)
+  assert(dag_edge_count(g) == 160)
+  assert(dag_is_acyclic(g))
+  let wlen = match dag_waves(g) { Result.Ok(ws) => ws.len(), Result.Err(_) => -1 }
+  assert(wlen == 81)
+  let cpw = match dag_critical_path(g) { Result.Ok(cp) => cp.total_weight, Result.Err(_) => -1 }
+  assert(cpw == 81)
+}
+
+example dag_affected {
+  given make_weighted_diamond(), ["scrub"] -> ["scrub", "deploy"]
+  given make_weighted_diamond(), ["ingest"] -> ["ingest", "scrub", "embed", "deploy"]
+}
+
+example dag_critical_path {
+  given make_weighted_diamond() -> Result.Ok(CriticalPath { total_weight: 17, path: ["ingest", "embed", "deploy"] })
+  given dag_new() -> Result.Ok(CriticalPath { total_weight: 0, path: [] })
+}
