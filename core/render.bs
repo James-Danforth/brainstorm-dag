@@ -1,0 +1,100 @@
+use core.algo.dag_waves
+use core.graph.{Dag, dag_new, dag_add_node, dag_add_edge, dag_get_node}
+pub fn dag_to_dot(g: Dag) -> str {
+  let sb = StrBuf.new()
+  sb.push("digraph dag {\n")
+  let mut i = 0
+  while i < g.node_order.len() {
+    let id = g.node_order[i]
+    let lbl = match dag_get_node(g, id) {
+      Option.Some(nd) => nd.label,
+      Option.None => id,
+    }
+    sb.push("  \"{id}\" [label=\"{lbl}\"];\n")
+    i += 1
+  }
+  let mut j = 0
+  while j < g.edges.len() {
+    let e = g.edges[j]
+    if e.label != "" {
+      let ef = e.from
+      let et = e.to
+      let el = e.label
+      sb.push("  \"{ef}\" -> \"{et}\" [label=\"{el}\"];\n")
+    } else {
+      let ef = e.from
+      let et = e.to
+      sb.push("  \"{ef}\" -> \"{et}\";\n")
+    }
+    j += 1
+  }
+  sb.push("}")
+  sb.to_str()
+}
+
+pub fn dag_to_mermaid(g: Dag) -> str {
+  let sb = StrBuf.new()
+  sb.push("flowchart TD\n")
+  let mut i = 0
+  while i < g.node_order.len() {
+    let id = g.node_order[i]
+    let lbl = match dag_get_node(g, id) {
+      Option.Some(nd) => nd.label,
+      Option.None => id,
+    }
+    sb.push("  {id}[\"{lbl}\"]\n")
+    i += 1
+  }
+  let mut j = 0
+  while j < g.edges.len() {
+    let e = g.edges[j]
+    let ef = e.from
+    let et = e.to
+    if e.label != "" {
+      let el = e.label
+      sb.push("  {ef} -->|{el}| {et}\n")
+    } else {
+      sb.push("  {ef} --> {et}\n")
+    }
+    j += 1
+  }
+  sb.to_str().trim()
+}
+
+pub fn dag_to_ascii(g: Dag) -> str {
+  match dag_waves(g) {
+    Result.Err(err) => "INVALID DAG: {err}",
+    Result.Ok(waves) => {
+      let sb = StrBuf.new()
+      let mut i = 0
+      while i < waves.len() {
+        let w = waves[i]
+        let joined = w.join(" | ")
+        sb.push("Wave {i}: [ {joined} ]")
+        if i + 1 < waves.len() {
+          sb.push("\n")
+        }
+        i += 1
+      }
+      sb.to_str()
+    },
+  }
+}
+
+pub fn tiny_ab() -> Dag {
+  let g0 = dag_add_node(dag_add_node(dag_new(), "a", "Start"), "b", "Finish")
+  match dag_add_edge(g0, "a", "b") { Result.Ok(x) => x, Result.Err(_) => g0 }
+}
+
+example dag_to_dot {
+  given tiny_ab() -> "digraph dag {\n  \"a\" [label=\"Start\"];\n  \"b\" [label=\"Finish\"];\n  \"a\" -> \"b\";\n}"
+}
+
+example dag_to_mermaid {
+  given tiny_ab() -> "flowchart TD\n  a[\"Start\"]\n  b[\"Finish\"]\n  a --> b"
+}
+
+example dag_to_ascii {
+  given tiny_ab() -> "Wave 0: [ a ]\nWave 1: [ b ]"
+}
+

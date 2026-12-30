@@ -1,0 +1,276 @@
+pub type DagNode {
+  id: str
+  label: str
+  kind: str
+  weight: int
+  meta: Map<str, str>
+}
+
+pub type DagEdge {
+  from: str
+  to: str
+  label: str
+}
+
+pub type Dag {
+  nodes: Map<str, DagNode>
+  node_order: List<str>
+  node_idx: Map<str, int>
+  edges: List<DagEdge>
+  deps: Map<str, List<str>>
+  rdeps: Map<str, List<str>>
+}
+
+fn list_has_str(xs: List<str>, target: str) -> bool {
+  let mut i = 0
+  while i < xs.len() {
+    if xs[i] == target {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn list_remove_str(xs: List<str>, target: str) -> List<str> {
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < xs.len() {
+    if xs[i] != target {
+      out = out.push(xs[i])
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn dag_new() -> Dag {
+  Dag {
+    nodes: Map.new(),
+    node_order: [],
+    node_idx: Map.new(),
+    edges: [],
+    deps: Map.new(),
+    rdeps: Map.new(),
+  }
+}
+
+pub fn dag_add_node_full(g: Dag, id: str, label: str, kind: str, weight: int, meta: Map<str, str>) -> Dag {
+  let w = if weight < 0 { 0 } else { weight }
+  let node = DagNode { id: id, label: label, kind: kind, weight: w, meta: meta }
+  let existed = g.nodes.has(id)
+  let next_nodes = g.nodes.set(id, node)
+  let next_idx = if existed { g.node_idx } else { g.node_idx.set(id, g.node_order.len()) }
+  let next_order = if existed { g.node_order } else { g.node_order.push(id) }
+  let next_deps = if g.deps.has(id) { g.deps } else { g.deps.set(id, []) }
+  let next_rdeps = if g.rdeps.has(id) { g.rdeps } else { g.rdeps.set(id, []) }
+  Dag {
+    nodes: next_nodes,
+    node_order: next_order,
+    node_idx: next_idx,
+    edges: g.edges,
+    deps: next_deps,
+    rdeps: next_rdeps,
+  }
+}
+
+pub fn dag_add_node(g: Dag, id: str, label: str) -> Dag {
+  dag_add_node_full(g, id, label, "task", 1, Map.new())
+}
+
+pub fn dag_add_edge_labeled(g: Dag, from: str, to: str, label: str) -> Result<Dag, str> {
+  if !g.nodes.has(from) {
+    return Result.Err("unknown source node: {from}")
+  }
+  if !g.nodes.has(to) {
+    return Result.Err("unknown target node: {to}")
+  }
+  if from == to {
+    return Result.Err("self-loop not allowed on node: {from}")
+  }
+  let cur_deps = g.deps.get(to) ?? []
+  if list_has_str(cur_deps, from) {
+    return Result.Ok(g)
+  }
+  let cur_rdeps = g.rdeps.get(from) ?? []
+  let edge = DagEdge { from: from, to: to, label: label }
+  Result.Ok(Dag {
+    nodes: g.nodes,
+    node_order: g.node_order,
+    node_idx: g.node_idx,
+    edges: g.edges.push(edge),
+    deps: g.deps.set(to, cur_deps.push(from)),
+    rdeps: g.rdeps.set(from, cur_rdeps.push(to)),
+  })
+}
+
+pub fn dag_add_edge(g: Dag, from: str, to: str) -> Result<Dag, str> {
+  dag_add_edge_labeled(g, from, to, "")
+}
+
+pub fn dag_has_node(g: Dag, id: str) -> bool {
+  g.nodes.has(id)
+}
+
+pub fn dag_get_node(g: Dag, id: str) -> Option<DagNode> {
+  g.nodes.get(id)
+}
+
+pub fn dag_node_count(g: Dag) -> int {
+  g.node_order.len()
+}
+
+pub fn dag_edge_count(g: Dag) -> int {
+  g.edges.len()
+}
+
+pub fn dag_deps(g: Dag, id: str) -> List<str> {
+  g.deps.get(id) ?? []
+}
+
+pub fn dag_rdeps(g: Dag, id: str) -> List<str> {
+  g.rdeps.get(id) ?? []
+}
+
+pub fn dag_roots(g: Dag) -> List<str> {
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < g.node_order.len() {
+    let id = g.node_order[i]
+    let ds = g.deps.get(id) ?? []
+    if ds.len() == 0 {
+      out = out.push(id)
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn dag_leaves(g: Dag) -> List<str> {
+  let mut out: List<str> = []
+  let mut i = 0
+  while i < g.node_order.len() {
+    let id = g.node_order[i]
+    let rs = g.rdeps.get(id) ?? []
+    if rs.len() == 0 {
+      out = out.push(id)
+    }
+    i += 1
+  }
+  out
+}
+
+pub fn dag_remove_node(g: Dag, id: str) -> Dag {
+  if !g.nodes.has(id) {
+    return g
+  }
+  let next_nodes = g.nodes.remove(id)
+  let next_order = list_remove_str(g.node_order, id)
+  let mut next_idx: Map<str, int> = Map.new()
+  let mut k = 0
+  while k < next_order.len() {
+    next_idx = next_idx.set(next_order[k], k)
+    k += 1
+  }
+  let mut next_edges: List<DagEdge> = []
+  let mut i = 0
+  while i < g.edges.len() {
+    let e = g.edges[i]
+    if e.from != id && e.to != id {
+      next_edges = next_edges.push(e)
+    }
+    i += 1
+  }
+  let mut next_deps = g.deps.remove(id)
+  let mut next_rdeps = g.rdeps.remove(id)
+  let mut j = 0
+  while j < next_order.len() {
+    let nid = next_order[j]
+    let ds = next_deps.get(nid) ?? []
+    next_deps = next_deps.set(nid, list_remove_str(ds, id))
+    let rs = next_rdeps.get(nid) ?? []
+    next_rdeps = next_rdeps.set(nid, list_remove_str(rs, id))
+    j += 1
+  }
+  Dag {
+    nodes: next_nodes,
+    node_order: next_order,
+    node_idx: next_idx,
+    edges: next_edges,
+    deps: next_deps,
+    rdeps: next_rdeps,
+  }
+}
+
+pub fn sample_diamond() -> Dag {
+  let g0 = dag_add_node(dag_add_node(dag_add_node(dag_add_node(dag_new(), "a", "A"), "b", "B"), "c", "C"), "d", "D")
+  let g1 = match dag_add_edge(g0, "a", "b") { Result.Ok(x) => x, Result.Err(_) => g0 }
+  let g2 = match dag_add_edge(g1, "a", "c") { Result.Ok(x) => x, Result.Err(_) => g1 }
+  let g3 = match dag_add_edge(g2, "b", "d") { Result.Ok(x) => x, Result.Err(_) => g2 }
+  match dag_add_edge(g3, "c", "d") { Result.Ok(x) => x, Result.Err(_) => g3 }
+}
+
+verify dag_builders {
+  let g0 = dag_new()
+  assert(dag_node_count(g0) == 0)
+  assert(dag_edge_count(g0) == 0)
+  let g1 = dag_add_node(g0, "n1", "Step 1")
+  assert(dag_node_count(g1) == 1)
+  assert(dag_has_node(g1, "n1"))
+  let g2 = dag_add_node_full(g1, "n2", "Step 2", "build", -5, Map.new())
+  assert(dag_node_count(g2) == 2)
+  let w2 = match dag_get_node(g2, "n2") { Option.Some(nd) => nd.weight, Option.None => -1 }
+  assert(w2 == 0)
+  let g3 = dag_remove_node(g1, "n1")
+  assert(dag_node_count(g3) == 0)
+  assert(!dag_has_node(g3, "n1"))
+  let g4 = dag_remove_node(sample_diamond(), "b")
+  assert(dag_node_count(g4) == 3)
+  assert(dag_edge_count(g4) == 2)
+}
+
+example dag_add_edge {
+  given dag_new(), "a", "b" -> Result.Err("unknown source node: a")
+  given dag_add_node(dag_new(), "a", "A"), "a", "a" -> Result.Err("self-loop not allowed on node: a")
+}
+
+example dag_add_edge_labeled {
+  given dag_add_node(dag_new(), "a", "A"), "a", "missing", "uses" -> Result.Err("unknown target node: missing")
+}
+
+example dag_has_node {
+  given sample_diamond(), "b" -> true
+  given sample_diamond(), "z" -> false
+}
+
+example dag_get_node {
+  given dag_new(), "missing" -> Option.None
+}
+
+example dag_node_count {
+  given dag_new() -> 0
+  given sample_diamond() -> 4
+}
+
+example dag_edge_count {
+  given dag_new() -> 0
+  given sample_diamond() -> 4
+}
+
+example dag_deps {
+  given sample_diamond(), "a" -> []
+  given sample_diamond(), "d" -> ["b", "c"]
+}
+
+example dag_rdeps {
+  given sample_diamond(), "a" -> ["b", "c"]
+  given sample_diamond(), "d" -> []
+}
+
+example dag_roots {
+  given sample_diamond() -> ["a"]
+}
+
+example dag_leaves {
+  given sample_diamond() -> ["d"]
+}
