@@ -1,5 +1,13 @@
 use core.algo.dag_waves
 use core.graph.{Dag, dag_new, dag_add_node, dag_add_edge, dag_get_node}
+fn dot_escape(text: str) -> str {
+  text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
+}
+
+fn mermaid_escape(text: str) -> str {
+  text.replace("#", "#35;").replace("&", "#38;").replace("<", "#60;").replace(">", "#62;").replace("\"", "#34;").replace("|", "#124;").replace("[", "#91;").replace("]", "#93;").replace("\r\n", "<br/>").replace("\r", "<br/>").replace("\n", "<br/>")
+}
+
 pub fn dag_to_dot(g: Dag) -> str {
   let sb = StrBuf.new()
   sb.push("digraph dag {\n")
@@ -10,20 +18,22 @@ pub fn dag_to_dot(g: Dag) -> str {
       Option.Some(nd) => nd.label,
       Option.None => id,
     }
-    sb.push("  \"{id}\" [label=\"{lbl}\"];\n")
+    let key = dot_escape(id)
+    let label = dot_escape(lbl)
+    sb.push("  \"{key}\" [label=\"{label}\"];\n")
     i += 1
   }
   let mut j = 0
   while j < g.edges.len() {
     let e = g.edges[j]
     if e.label != "" {
-      let ef = e.from
-      let et = e.to
-      let el = e.label
+      let ef = dot_escape(e.from)
+      let et = dot_escape(e.to)
+      let el = dot_escape(e.label)
       sb.push("  \"{ef}\" -> \"{et}\" [label=\"{el}\"];\n")
     } else {
-      let ef = e.from
-      let et = e.to
+      let ef = dot_escape(e.from)
+      let et = dot_escape(e.to)
       sb.push("  \"{ef}\" -> \"{et}\";\n")
     }
     j += 1
@@ -35,6 +45,7 @@ pub fn dag_to_dot(g: Dag) -> str {
 pub fn dag_to_mermaid(g: Dag) -> str {
   let sb = StrBuf.new()
   sb.push("flowchart TD\n")
+  let mut node_indices: Map<str, int> = Map.new()
   let mut i = 0
   while i < g.node_order.len() {
     let id = g.node_order[i]
@@ -42,19 +53,21 @@ pub fn dag_to_mermaid(g: Dag) -> str {
       Option.Some(nd) => nd.label,
       Option.None => id,
     }
-    sb.push("  {id}[\"{lbl}\"]\n")
+    node_indices = node_indices.set(id, i)
+    let label = mermaid_escape(lbl)
+    sb.push("  n{i}[\"{label}\"]\n")
     i += 1
   }
   let mut j = 0
   while j < g.edges.len() {
     let e = g.edges[j]
-    let ef = e.from
-    let et = e.to
+    let ef = node_indices.get(e.from) ?? 0
+    let et = node_indices.get(e.to) ?? 0
     if e.label != "" {
-      let el = e.label
-      sb.push("  {ef} -->|{el}| {et}\n")
+      let el = mermaid_escape(e.label)
+      sb.push("  n{ef} -->|\"{el}\"| n{et}\n")
     } else {
-      sb.push("  {ef} --> {et}\n")
+      sb.push("  n{ef} --> n{et}\n")
     }
     j += 1
   }
@@ -91,10 +104,18 @@ example dag_to_dot {
 }
 
 example dag_to_mermaid {
-  given tiny_ab() -> "flowchart TD\n  a[\"Start\"]\n  b[\"Finish\"]\n  a --> b"
+  given tiny_ab() -> "flowchart TD\n  n0[\"Start\"]\n  n1[\"Finish\"]\n  n0 --> n1"
 }
 
 example dag_to_ascii {
   given tiny_ab() -> "Wave 0: [ a ]\nWave 1: [ b ]"
 }
 
+
+verify render_escaped_graph {
+  let g = dag_add_node(dag_new(), "node [1]", "line \"one\"\nline | two")
+  let dot = dag_to_dot(g)
+  let mermaid = dag_to_mermaid(g)
+  assert(dot.contains("line \\\"one\\\"\\nline | two"))
+  assert(mermaid.contains("n0[\"line #34;one#34;<br/>line #124; two\"]"))
+}
