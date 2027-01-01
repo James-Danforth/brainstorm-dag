@@ -82,36 +82,31 @@ pub fn dag_is_acyclic(g: Dag) -> bool {
   }
 }
 
-pub fn dag_waves(g: Dag) -> Result<List<List<str>>, str> {
+// Kahn's queue is already in wave order. A flat sort can emit one list
+// directly, without constructing and flattening all intermediate waves.
+fn ordered_waves(g: Dag, flat: bool) -> Result<List<List<str>>, str> {
   let n = g.node_order.len()
-  if n == 0 {
-    return Result.Ok([])
-  }
-  // Frontier-queue Kahn's algorithm with flat IntBuf: strict O(V + E)
   let indeg = IntBuf.alloc(n)
-  let mut cur_wave: List<int> = []
+  let queue = IntBuf.alloc(n)
+  let mut tail = 0
   let mut i = 0
   while i < n {
-    let id = g.node_order[i]
-    let d = dag_deps(g, id).len()
+    let d = dag_deps(g, g.node_order[i]).len()
     indeg.set(i, d)
     if d == 0 {
-      cur_wave = cur_wave.push(i)
+      queue.set(tail, i)
+      tail += 1
     }
     i += 1
   }
-
   let mut waves: List<List<str>> = []
   let mut placed = 0
-
-  while cur_wave.len() > 0 {
-    let mut wave_ids: List<str> = []
-    let mut next_wave: List<int> = []
-    let mut k = 0
-    while k < cur_wave.len() {
-      let u = cur_wave[k]
-      let uid = g.node_order[u]
-      wave_ids = wave_ids.push(uid)
+  while placed < tail {
+    let end = tail
+    let mut ids: List<str> = []
+    while placed < end || (flat && placed < tail) {
+      let uid = g.node_order[queue.get(placed)]
+      ids = ids.push(uid)
       placed += 1
       let outs = dag_rdeps(g, uid)
       let mut m = 0
@@ -121,15 +116,14 @@ pub fn dag_waves(g: Dag) -> Result<List<List<str>>, str> {
           let nd = indeg.get(v) - 1
           indeg.set(v, nd)
           if nd == 0 {
-            next_wave = next_wave.push(v)
+            queue.set(tail, v)
+            tail += 1
           }
         }
         m += 1
       }
-      k += 1
     }
-    waves = waves.push(wave_ids)
-    cur_wave = next_wave
+    waves = waves.push(ids)
   }
 
   if placed < n {
@@ -146,112 +140,64 @@ pub fn dag_waves(g: Dag) -> Result<List<List<str>>, str> {
   Result.Ok(waves)
 }
 
+pub fn dag_waves(g: Dag) -> Result<List<List<str>>, str> {
+  if g.node_order.len() == 0 { return Result.Ok([]) }
+  ordered_waves(g, false)
+}
+
 pub fn dag_topo_sort(g: Dag) -> Result<List<str>, str> {
-  let waves = dag_waves(g)?
+  if g.node_order.len() == 0 { return Result.Ok([]) }
+  let waves = ordered_waves(g, true)?
+  Result.Ok(waves[0])
+}
+
+// Seed with neighbors for strict reachability, or with the nodes themselves
+// for inclusive multi-source closures. Mark on enqueue so each slot is used once.
+fn reachable(g: Dag, seeds: List<str>, edges: Map<str, List<str>>) -> BitSet {
+  let n = g.node_order.len()
+  let seen = BitSet.alloc(n)
+  let queue = IntBuf.alloc(n)
+  let mut head = 0
+  let mut tail = 0
+  let mut next = seeds
+  while true {
+    let mut k = 0
+    while k < next.len() {
+      let idx = g.node_idx.get(next[k]) ?? -1
+      if idx >= 0 && !seen.test(idx) {
+        seen.set(idx)
+        queue.set(tail, idx)
+        tail += 1
+      }
+      k += 1
+    }
+    if head == tail { break }
+    next = edges.get(g.node_order[queue.get(head)]) ?? []
+    head += 1
+  }
+  seen
+}
+
+fn ordered_neighbors(g: Dag, id: str, edges: Map<str, List<str>>) -> List<str> {
+  if !dag_has_node(g, id) { return [] }
+  let seeds = edges.get(id) ?? []
+  if seeds.len() == 0 { return [] }
+  let seen = reachable(g, seeds, edges)
   let mut out: List<str> = []
   let mut i = 0
-  while i < waves.len() {
-    let w = waves[i]
-    let mut j = 0
-    while j < w.len() {
-      out = out.push(w[j])
-      j += 1
-    }
+  while i < g.node_order.len() {
+    if seen.test(i) { out = out.push(g.node_order[i]) }
     i += 1
   }
-  Result.Ok(out)
+  out
 }
 
 pub fn dag_ancestors(g: Dag, id: str) -> List<str> {
-  let n = g.node_order.len()
-  if n == 0 || !dag_has_node(g, id) {
-    return []
-  }
-  let seen = BitSet.alloc(n)
-  let queue = IntBuf.alloc(n)
-  let mut head = 0
-  let mut tail = 0
-  let init_ps = dag_deps(g, id)
-  let mut p0 = 0
-  while p0 < init_ps.len() {
-    let idx = g.node_idx.get(init_ps[p0]) ?? -1
-    if idx >= 0 && !seen.test(idx) {
-      seen.set(idx)
-      queue.set(tail, idx)
-      tail += 1
-    }
-    p0 += 1
-  }
-  while head < tail {
-    let u = queue.get(head)
-    head += 1
-    let ps = dag_deps(g, g.node_order[u])
-    let mut k = 0
-    while k < ps.len() {
-      let pidx = g.node_idx.get(ps[k]) ?? -1
-      if pidx >= 0 && !seen.test(pidx) {
-        seen.set(pidx)
-        queue.set(tail, pidx)
-        tail += 1
-      }
-      k += 1
-    }
-  }
-  let mut out: List<str> = []
-  let mut i = 0
-  while i < n {
-    if seen.test(i) {
-      out = out.push(g.node_order[i])
-    }
-    i += 1
-  }
-  out
+  ordered_neighbors(g, id, g.deps)
 }
 
 pub fn dag_descendants(g: Dag, id: str) -> List<str> {
-  let n = g.node_order.len()
-  if n == 0 || !dag_has_node(g, id) {
-    return []
-  }
-  let seen = BitSet.alloc(n)
-  let queue = IntBuf.alloc(n)
-  let mut head = 0
-  let mut tail = 0
-  let init_cs = dag_rdeps(g, id)
-  let mut c0 = 0
-  while c0 < init_cs.len() {
-    let idx = g.node_idx.get(init_cs[c0]) ?? -1
-    if idx >= 0 && !seen.test(idx) {
-      seen.set(idx)
-      queue.set(tail, idx)
-      tail += 1
-    }
-    c0 += 1
-  }
-  while head < tail {
-    let u = queue.get(head)
-    head += 1
-    let cs = dag_rdeps(g, g.node_order[u])
-    let mut k = 0
-    while k < cs.len() {
-      let cidx = g.node_idx.get(cs[k]) ?? -1
-      if cidx >= 0 && !seen.test(cidx) {
-        seen.set(cidx)
-        queue.set(tail, cidx)
-        tail += 1
-      }
-      k += 1
-    }
-  }
-  let mut out: List<str> = []
-  let mut i = 0
-  while i < n {
-    if seen.test(i) {
-      out = out.push(g.node_order[i])
-    }
-    i += 1
-  }
-  out
+  ordered_neighbors(g, id, g.rdeps)
 }
 
 pub fn dag_subgraph(g: Dag, target_ids: List<str>) -> Dag {
@@ -259,36 +205,7 @@ pub fn dag_subgraph(g: Dag, target_ids: List<str>) -> Dag {
   if n == 0 || target_ids.len() == 0 {
     return dag_new()
   }
-  // Single multi-source reverse BFS with BitSet: strict O(V + E)
-  let keep = BitSet.alloc(n)
-  let queue = IntBuf.alloc(n)
-  let mut head = 0
-  let mut tail = 0
-  let mut i = 0
-  while i < target_ids.len() {
-    let idx = g.node_idx.get(target_ids[i]) ?? -1
-    if idx >= 0 && !keep.test(idx) {
-      keep.set(idx)
-      queue.set(tail, idx)
-      tail += 1
-    }
-    i += 1
-  }
-  while head < tail {
-    let u = queue.get(head)
-    head += 1
-    let ps = dag_deps(g, g.node_order[u])
-    let mut k = 0
-    while k < ps.len() {
-      let pidx = g.node_idx.get(ps[k]) ?? -1
-      if pidx >= 0 && !keep.test(pidx) {
-        keep.set(pidx)
-        queue.set(tail, pidx)
-        tail += 1
-      }
-      k += 1
-    }
-  }
+  let keep = reachable(g, target_ids, g.deps)
   let mut sub = dag_new()
   let mut k = 0
   while k < n {
@@ -324,36 +241,7 @@ pub fn dag_affected(g: Dag, changed_ids: List<str>) -> List<str> {
   if n == 0 || changed_ids.len() == 0 {
     return []
   }
-  // Single multi-source forward BFS with BitSet: strict O(V + E)
-  let dirty = BitSet.alloc(n)
-  let queue = IntBuf.alloc(n)
-  let mut head = 0
-  let mut tail = 0
-  let mut i = 0
-  while i < changed_ids.len() {
-    let idx = g.node_idx.get(changed_ids[i]) ?? -1
-    if idx >= 0 && !dirty.test(idx) {
-      dirty.set(idx)
-      queue.set(tail, idx)
-      tail += 1
-    }
-    i += 1
-  }
-  while head < tail {
-    let u = queue.get(head)
-    head += 1
-    let cs = dag_rdeps(g, g.node_order[u])
-    let mut k = 0
-    while k < cs.len() {
-      let cidx = g.node_idx.get(cs[k]) ?? -1
-      if cidx >= 0 && !dirty.test(cidx) {
-        dirty.set(cidx)
-        queue.set(tail, cidx)
-        tail += 1
-      }
-      k += 1
-    }
-  }
+  let dirty = reachable(g, changed_ids, g.rdeps)
   let order = match dag_topo_sort(g) {
     Result.Ok(xs) => xs,
     Result.Err(_) => g.node_order,
@@ -478,11 +366,13 @@ example dag_is_acyclic {
 }
 
 example dag_waves {
+  given dag_new() -> Result.Ok([])
   given make_weighted_diamond() -> Result.Ok([["ingest"], ["scrub", "embed"], ["deploy"]])
   given make_cyclic_graph() -> Result.Err("cycle detected: a -> b -> c -> a")
 }
 
 example dag_topo_sort {
+  given dag_new() -> Result.Ok([])
   given make_weighted_diamond() -> Result.Ok(["ingest", "scrub", "embed", "deploy"])
   given make_cyclic_graph() -> Result.Err("cycle detected: a -> b -> c -> a")
 }
@@ -526,4 +416,13 @@ example dag_affected {
 example dag_critical_path {
   given make_weighted_diamond() -> Result.Ok(CriticalPath { total_weight: 17, path: ["ingest", "embed", "deploy"] })
   given dag_new() -> Result.Ok(CriticalPath { total_weight: 0, path: [] })
+}
+
+verify dag_reachability_edges {
+  let g = make_weighted_diamond()
+  assert(dag_ancestors(g, "missing").len() == 0)
+  assert(dag_descendants(g, "missing").len() == 0)
+  assert(dag_affected(g, ["missing", "embed", "embed"]).join(",") == "embed,deploy")
+  assert(dag_node_count(dag_subgraph(g, ["scrub", "embed", "scrub"])) == 3)
+  assert(dag_descendants(make_cyclic_graph(), "a").len() == 3)
 }
